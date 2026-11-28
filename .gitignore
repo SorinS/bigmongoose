@@ -14,3 +14,6 @@ test/wycheproof/*
 *.c
 !tools/dudect/harness.c
 __pycache__/
+tools/rustbench/target
+tools/rustbigbench/target
+tools/rustfast/target
