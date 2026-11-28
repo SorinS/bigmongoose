@@ -1,0 +1,10 @@
+// bignum's sidecar: src/cpu.h, the CPU's crypto and 64-bit limb
+// instructions behind the cpu module, until goose's std has them.
+// It is a header of static functions in each program's own C, so
+// that they inline into the loops that call them; src/cpu.c is the
+// same once more, for the library goose builds for the JIT.
+c_headers = ["src/cpu.h"];
+c_sources = ["src/cpu.c"];
+
+// Programs, not the package's modules.
+exclude = ["examples", "test", "scripts", "tools"];
