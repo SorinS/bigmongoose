@@ -92,8 +92,8 @@ language, written in Goose: a foundation for cryptography.
 
 ```goose
 import std;
-import bignum from "SorinS/bigmongoose@v0.9.1";
-import entropy from "SorinS/entropygoose@v0.9.1";   // bignum needs it; the root declares it
+import bignum from "SorinS/bigmongoose@v0.9.4";
+import entropy from "SorinS/entropygoose@v0.9.4";   // bignum needs it; the root declares it
 
 fn main() {
     let a, ok = bignum::parse("123456789012345678901234567890");
@@ -105,8 +105,8 @@ fn main() {
 ```
 
 ```goose
-import bignum from "SorinS/bigmongoose@v0.9.1";
-import entropy from "SorinS/entropygoose@v0.9.1";   // bignum needs it; the root declares it
+import bignum from "SorinS/bigmongoose@v0.9.4";
+import entropy from "SorinS/entropygoose@v0.9.4";   // bignum needs it; the root declares it
 import bignum.x25519;
 
 let sk, pk = bignum::x25519_keypair();
@@ -114,8 +114,8 @@ let secret, ok = bignum::x25519_shared(sk, peer_pk);   // ok is false for a low-
 ```
 
 ```goose
-import bignum from "SorinS/bigmongoose@v0.9.1";
-import entropy from "SorinS/entropygoose@v0.9.1";   // bignum needs it; the root declares it
+import bignum from "SorinS/bigmongoose@v0.9.4";
+import entropy from "SorinS/entropygoose@v0.9.4";   // bignum needs it; the root declares it
 import bignum.rsa;
 import bignum.gcm;
 
@@ -131,8 +131,8 @@ let opened, ok2 = bignum::aes_gcm_open(key32, nonce12, aad, sealed);  // ok2 fal
 ```
 
 ```goose
-import bignum from "SorinS/bigmongoose@v0.9.1";
-import entropy from "SorinS/entropygoose@v0.9.1";   // bignum needs it; the root declares it
+import bignum from "SorinS/bigmongoose@v0.9.4";
+import entropy from "SorinS/entropygoose@v0.9.4";   // bignum needs it; the root declares it
 import bignum.ec;
 import bignum.ed25519;
 import bignum.hmac;

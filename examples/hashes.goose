@@ -7,7 +7,7 @@
 import std;
 import os;
 import bignum from "..";
-import entropy from "SorinS/entropygoose@v0.9.1";
+import entropy from "SorinS/entropygoose@v0.9.4";
 import bignum.sha256;
 import bignum.sha512;
 import bignum.sha3;

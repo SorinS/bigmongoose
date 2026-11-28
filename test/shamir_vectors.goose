@@ -8,7 +8,7 @@
 // few parts not giving the secret.
 import std;
 import bignum from "..";
-import entropy from "SorinS/entropygoose@v0.9.1";
+import entropy from "SorinS/entropygoose@v0.9.4";
 import bignum.shamir;
 
 var failures = 0;

@@ -6,7 +6,7 @@
 // largest products the code can form.
 import std;
 import bignum from "..";
-import entropy from "SorinS/entropygoose@v0.9.1";
+import entropy from "SorinS/entropygoose@v0.9.4";
 import bignum.x448;
 
 var failures = 0;

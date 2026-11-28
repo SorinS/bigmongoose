@@ -6,7 +6,7 @@
 import std;
 import os;
 import bignum from "..";
-import entropy from "SorinS/entropygoose@v0.9.1";
+import entropy from "SorinS/entropygoose@v0.9.4";
 import bignum.x25519;
 import bignum.ct;
 
@@ -34,5 +34,5 @@ fn main() {
     print("low-order peer rejected: ", !okbad);
     let t0 = clock();
     for i in 1000 { let r = bignum::x25519_base(alice_sk); }
-    print("x25519: ", ((clock() - t0) * 1000.0) as i64, " us per operation");
+    print("x25519: ", ((clock() - t0) * 1000.0) as! i64, " us per operation");
 }

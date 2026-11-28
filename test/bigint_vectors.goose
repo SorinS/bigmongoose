@@ -2,7 +2,7 @@
 // scripts/gen_vectors.py from Python's integers) against bignum.
 import std;
 import bignum from "..";
-import entropy from "SorinS/entropygoose@v0.9.1";
+import entropy from "SorinS/entropygoose@v0.9.4";
 
 var failures = 0;
 var cases = 0;

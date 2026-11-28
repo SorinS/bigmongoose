@@ -5,7 +5,7 @@
 import std;
 import os;
 import bignum from "..";
-import entropy from "SorinS/entropygoose@v0.9.1";
+import entropy from "SorinS/entropygoose@v0.9.4";
 import bignum.gcm;
 
 fn hex(b: const u8[:]) -> u8[>..] {
@@ -36,5 +36,5 @@ fn main() {
     let t0 = clock();
     for i in reps { let tag = bignum::gcm_encrypt(g, nonce, header, data); }
     let mbs = reps / (clock() - t0);
-    print("AES-256-GCM: ", (mbs * 10.0) as i64 / 10.0, " MB/s");
+    print("AES-256-GCM: ", (mbs * 10.0) as! i64 / 10.0, " MB/s");
 }
