@@ -6,7 +6,7 @@
 import std;
 import os;
 import bignum from "..";
-import entropy from "SorinS/entropygoose@v0.9.4";
+import entropy from "SorinS/entropygoose@v0.9.5";
 
 fn random_words(r: rng&, n: i64) -> u64[>..] {
     var out: u64[>..] = [];

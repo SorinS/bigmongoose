@@ -5,7 +5,7 @@
 // ones or zero, and q b + r == a with 0 <= r < b for the division.
 import std;
 import bignum from "..";
-import entropy from "SorinS/entropygoose@v0.9.4";
+import entropy from "SorinS/entropygoose@v0.9.5";
 
 var failures = 0;
 var cases = 0;

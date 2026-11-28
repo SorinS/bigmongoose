@@ -5,7 +5,7 @@
 // the nonce, which must fail and leave nothing behind.
 import std;
 import bignum from "..";
-import entropy from "SorinS/entropygoose@v0.9.4";
+import entropy from "SorinS/entropygoose@v0.9.5";
 import bignum.gcm;
 
 var failures = 0;

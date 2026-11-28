@@ -8,7 +8,7 @@
 // BigInt, and the cofactored check on an R moved by a point of order 8.
 import std;
 import bignum from "..";
-import entropy from "SorinS/entropygoose@v0.9.4";
+import entropy from "SorinS/entropygoose@v0.9.5";
 import bignum.ed25519;
 
 var failures = 0;

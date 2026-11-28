@@ -6,7 +6,7 @@
 // and ciphertexts.
 import std;
 import bignum from "..";
-import entropy from "SorinS/entropygoose@v0.9.4";
+import entropy from "SorinS/entropygoose@v0.9.5";
 import bignum.mlkem;
 
 var failures = 0;

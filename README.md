@@ -95,8 +95,8 @@ language, written in Goose: a foundation for cryptography.
 
 ```goose
 import std;
-import bignum from "SorinS/bigmongoose@v0.9.4";
-import entropy from "SorinS/entropygoose@v0.9.4";   // bignum needs it; the root declares it
+import bignum from "SorinS/bigmongoose@v0.9.5";
+import entropy from "SorinS/entropygoose@v0.9.5";   // bignum needs it; the root declares it
 
 fn main() {
     let a, ok = bignum::parse("123456789012345678901234567890");
@@ -108,8 +108,8 @@ fn main() {
 ```
 
 ```goose
-import bignum from "SorinS/bigmongoose@v0.9.4";
-import entropy from "SorinS/entropygoose@v0.9.4";   // bignum needs it; the root declares it
+import bignum from "SorinS/bigmongoose@v0.9.5";
+import entropy from "SorinS/entropygoose@v0.9.5";   // bignum needs it; the root declares it
 import bignum.x25519;
 
 let sk, pk = bignum::x25519_keypair();
@@ -117,8 +117,8 @@ let secret, ok = bignum::x25519_shared(sk, peer_pk);   // ok is false for a low-
 ```
 
 ```goose
-import bignum from "SorinS/bigmongoose@v0.9.4";
-import entropy from "SorinS/entropygoose@v0.9.4";   // bignum needs it; the root declares it
+import bignum from "SorinS/bigmongoose@v0.9.5";
+import entropy from "SorinS/entropygoose@v0.9.5";   // bignum needs it; the root declares it
 import bignum.rsa;
 import bignum.gcm;
 
@@ -134,8 +134,8 @@ let opened, ok2 = bignum::aes_gcm_open(key32, nonce12, aad, sealed);  // ok2 fal
 ```
 
 ```goose
-import bignum from "SorinS/bigmongoose@v0.9.4";
-import entropy from "SorinS/entropygoose@v0.9.4";   // bignum needs it; the root declares it
+import bignum from "SorinS/bigmongoose@v0.9.5";
+import entropy from "SorinS/entropygoose@v0.9.5";   // bignum needs it; the root declares it
 import bignum.ec;
 import bignum.ed25519;
 import bignum.hmac;
@@ -157,7 +157,9 @@ let okm = bignum::hkdf(256, salt, shared, info, 32);    // or 384, 512
 
 `struct BigInt { neg: bool, mag: u32[>..] }` is a sign and 32-bit limbs,
 least significant first, always normalized: no leading zero limbs, and zero
-is never negative. Limb products are taken in `u64`.
+is never negative. Multiplication, division and `modpow` pair the limbs
+into 64-bit words on the way in, with 128-bit products (`cpu::mul_wide`);
+addition, subtraction and shifts read and write limb pairs as words.
 
 | Group | Functions |
 |---|---|
@@ -172,18 +174,18 @@ is never negative. Limb products are taken in `u64`.
 | Bytes | `from_bytes_be/le`, `to_bytes_be/le(a, width)` |
 | In place | `add_to` `sub_from` `add_i64_to` `mul_to` `mod_to` `mul_add_small_to` `div_small_to` |
 
-Multiplication is schoolbook below `KARATSUBA_MIN` (40) limbs and Karatsuba
-above it, with unbalanced operands split into chunks. Squaring (`sqr`, and
-`mul` of two equal values) computes each cross product once, about half
-the limb products, with Karatsuba's three half-size squarings above the
-threshold. Division is Knuth's Algorithm D. `modpow` slides a window of up
-to 6 bits over the exponent; with an odd modulus each step is a Montgomery
-product or square, with an even one a product and a division. `to_str` and
-`parse` split numbers above 40 limbs (1,600 digits) in halves at powers of
-10^9 (base^k in other bases). `parse` then costs Karatsuba products, below
-quadratic; `to_str` costs Algorithm D divisions, still quadratic but with
-multiply-adds where the chunk-by-chunk loop took a hardware division per
-limb per nine digits.
+Multiplication is schoolbook below `KARA_WORDS` (32) words in the shorter
+operand and Karatsuba above it, with unbalanced operands split into
+chunks. Squaring (`sqr`, and `mul` of two equal values) computes each
+cross product once, about half the word products, with Karatsuba's three
+half-size squarings from `KARA_SQR_WORDS` (80) words. Division is Knuth's
+Algorithm D. `modpow` slides a window of up to 6 bits over the exponent;
+with an odd modulus each step is a Montgomery product or square, with an
+even one a product and a division. `to_str` and `parse` split numbers
+above 40 limbs (1,600 digits) in halves at powers of 10^9 (base^k in other
+bases). `parse` then costs Karatsuba products, below quadratic; `to_str`
+costs Algorithm D divisions, still quadratic but with multiply-adds where
+the chunk-by-chunk loop took a hardware division per limb per nine digits.
 
 **Goose specifics worth knowing:**
 
@@ -290,7 +292,7 @@ showed); only the public parameters go through `BigInt`.
 `aes_init(key)` expands a 16-, 24- or 32-byte key. `aes_encrypt_block` and
 `aes_decrypt_block` work on single blocks; `aes_ctr(k, iv, data)` is CTR
 mode in place. Where the CPU has AES instructions (AES-NI on x86-64, the
-crypto extensions on arm64, as Goose's `hardware_aes()` reports them),
+crypto extensions on arm64, as `cpu::hardware_aes()` reports them),
 `aes_init` sets the key up for them and every AES function and mode here
 runs on them, eight blocks at a time where the mode allows: 10 GB/s in
 CTR mode on an Apple M1, 6 GB/s on a Core i7-8700. Elsewhere the cipher is
@@ -310,11 +312,15 @@ bignum::aes_ctr(k, iv16, data);                  // CTR in place, eight blocks a
 `aes_gcm_open` returns the plaintext and whether the tag matched. On a
 mismatch it returns nothing, and the in-place `gcm_decrypt` zeroes its
 buffer. `gcm_init` / `gcm_encrypt` / `gcm_decrypt` keep the expanded key
-for many messages. GHASH takes the CPU's carry-less multiply (PMULL,
-PCLMULQDQ) where it has one, eight blocks to a reduction: AES-128-GCM runs
-at 4.9 GB/s on an Apple M1. Elsewhere it multiplies with integer multiplies
-on operands spread into 4-bit lanes (as in BearSSL's `ghash_ctmul64`), not
-with tables.
+for many messages. Where the CPU has the AES instructions and a
+carry-less multiply (PMULL, PCLMULQDQ), `cpu::gcm_blocks` encrypts and
+hashes the bulk of a message in one pass, so that the AES unit and the
+multiplier work at once: AES-128-GCM runs at 6.4 GB/s on an Apple M1 and
+5.5 GB/s on a Core i7-8700 (clang 17). The rest of GHASH (the
+additional data, a last partial block) takes the carry-less multiply too,
+eight blocks to a reduction. Without one it multiplies with integer
+multiplies on operands spread into 4-bit lanes (as in BearSSL's
+`ghash_ctmul64`), not with tables.
 Never reuse a nonce under one key. 12 bytes is the standard size; other
 lengths work too. A message is at most `GCM_MAX` bytes ((2^32 − 2) · 16,
 SP 800-38D): encrypting more aborts, as Go panics, and opening more fails;
@@ -401,8 +407,14 @@ and `poly1305` one-shot or streaming. A message is at most
 `CHACHA20_POLY1305_MAX` bytes ((2^32 − 1) · 64, RFC 8439): encrypting more
 aborts and opening more fails. `chacha20_xor` aborts, before touching the
 data, if its 32-bit block counter would wrap; `chacha20_fits(counter, n)`
-says whether it would. Poly1305 uses five 26-bit limbs
-(after poly1305-donna-32), and its final reduction is a masked select.
+says whether it would. In Goose, Poly1305 keeps three limbs of 44, 44
+and 42 bits (after poly1305-donna-64), and its final reduction is a
+masked select. Where the CPU allows, the C kernels of the `cpu` module
+(below) do the work: ChaCha20 eight blocks at once in AVX2, four in NEON,
+and the whole AEAD in one call. On arm64, and on x86-64 built with clang,
+that call interleaves ChaCha20 in the vector registers with Poly1305 on
+64-bit limbs in the integer ones; built with GCC it makes two passes,
+with Poly1305 four blocks at once in AVX2, which GCC compiles faster.
 
 `xchacha20_poly1305_seal` / `_open` (and `_encrypt` / `_decrypt`) take a
 24-byte nonce, long enough to pick at random, as Go's
@@ -432,7 +444,11 @@ reduces by folding at 2^521 instead of Montgomery's steps.
   by scanning every entry.
 - k·G (keys, signatures): a comb with four teeth over 2^d G, 2^2d G and
   2^3d G (d a quarter of the width; `scripts/ec_comb_points.py` computes
-  them), a quarter of the doublings, the table again read by scanning.
+  them), a quarter of the doublings, the table again read by scanning. On
+  P-256, signed 6-bit windows over 43 × 32 precomputed multiples
+  (`p256_table.goose`, 88 KiB, from `scripts/p256_table.py`): 43 additions
+  and no doublings, each window's 32 entries scanned, signing 1.4 times as
+  fast as with the comb.
 - u1·G + u2·Q (verification, public values): the comb interleaved with
   sliding windows over u2, in variable time.
 
@@ -628,6 +644,14 @@ public lengths, for TLS's CBC records (Lucky13), as OpenSSL's
 `hkdf_extract`, `hkdf_expand` and `hkdf` cover HKDF. TLS 1.3's HKDF-Expand-Label is a
 few lines on top of `hkdf_expand` and is not included.
 
+SHA-1, SHA-256 and SHA-512 compress on arm64's SHA instructions (its
+crypto extensions) where the CPU has them. x86-64's (SHA-NI) are not used
+yet: there, a message of eight blocks or more (four for SHA-512) goes
+through the `cpu` module's AVX2 kernels, a batch at a time, the batch's
+message schedules in vector lanes and then each block's rounds with
+BMI2's `rorx` and `andn`. On a Core i7-8700 (clang 17) that made SHA-1
+15% faster, SHA-256 13% and SHA-512 27%.
+
 ### Go's x/crypto extras
 
 - `md4(data)`, `ripemd160(data)`, each also streaming (`_init`,
@@ -669,166 +693,205 @@ half of its first pass, read memory at positions that do not depend on
 the password. Argon2d, Argon2id after that, and scrypt read at
 password-dependent positions, as their designs intend.
 
+### The CPU's instructions: the `cpu` module
+
+`cpu.goose` and `src/cpu.h` give this package what goose's std does not
+have yet: the AES rounds (`cpu::aes_enc` and kin), the carry-less multiply
+(`cpu::clmul`), the SHA compression functions (`cpu::sha256_blocks` and
+kin) and 64-bit limb arithmetic (`cpu::mul_wide`, `add_carry`,
+`sub_borrow`), with `cpu::hardware_aes()` and the others saying which the
+CPU has. They are C in a `c_headers` header, so that each call inlines
+into the loop that makes it, and `src/cpu.c` compiles the same for `goose
+run`; where the compiler or the CPU lacks an instruction, the same
+function is portable, constant-time C. When goose's std gains them, the
+module goes and the calls lose their `cpu::`.
+
+Its second half is whole algorithms in C, where single calls from Goose
+cannot keep the CPU's units busy, and stays when std has the
+instructions:
+
+- `cpu::gcm_blocks`: AES-GCM's bulk in one pass, the AES rounds of six
+  counter blocks (eight on arm64) interleaved with the carry-less products
+  that hash as many ciphertext blocks, so that the AES unit and the
+  multiplier work at once; on x86-64, GHASH in POLYVAL's domain (RFC
+  8452), one reduction a pass. `gcm_encrypt` and `gcm_decrypt` use it,
+  and a bad tag still leaves the data zeroed.
+- `cpu::chacha20_blocks` and `cpu::chacha20_poly1305`: see
+  ChaCha20-Poly1305 above.
+- `cpu::sha1_blocks_avx2`, `sha256_blocks_avx2` and `sha512_blocks_avx2`:
+  see Hashes above.
+
+`test/hw_paths.goose` checks each against the Goose code on the same
+inputs, forged tags included.
+
 ### Speed
 
-Side by side with OpenSSL 3.6.4 on an Apple M1: the Goose figures from a
+Side by side with OpenSSL 4.1.0 on an Apple M1: the Goose figures from a
 native build (clang -O2), openssl's from `openssl speed -evp` over 16 KiB
-buffers, PBKDF2 and scrypt through Python's hashlib (which calls OpenSSL),
-and Argon2id through `openssl kdf` less its start-up time. The last column
-is Goose / OpenSSL: above 1 is faster. `python3 scripts/speed_vs_openssl.py
-[prefix]` rebuilds `examples/speed.goose` and prints this table afresh.
+buffers, PBKDF2 and scrypt through Python's hashlib (which calls the same
+OpenSSL), and Argon2id through `openssl kdf` less its start-up time. The
+last column is Goose / OpenSSL: above 1 is faster. `python3
+scripts/speed_vs_openssl.py [prefix]` rebuilds `examples/speed.goose`
+and prints this table afresh.
 
-| Operation | Goose | OpenSSL 3.6.4 | Goose / OpenSSL |
+| Operation | Goose | OpenSSL 4.1.0 | Goose / OpenSSL |
 |---|---:|---:|---:|
-| md5 | 275.4 MB/s | 696.8 MB/s | 0.40 |
-| sha1 | 240.0 MB/s | 2,394.3 MB/s | 0.10 |
-| sha256 | 209.4 MB/s | 2,441.7 MB/s | 0.09 |
-| sha512 | 306.3 MB/s | 1,430.4 MB/s | 0.21 |
-| sha3-256 | 210.2 MB/s | 900.3 MB/s | 0.23 |
-| blake2b512 | 595.0 MB/s | 746.0 MB/s | 0.80 |
-| blake2s256 | 448.0 MB/s | 441.9 MB/s | 1.01 |
-| hmac-sha256 | 206.7 MB/s | 2,451.3 MB/s | 0.08 |
-| aes-128-gcm | 81.4 MB/s | 8,107.2 MB/s | 0.01 |
-| aes-256-gcm | 61.6 MB/s | 6,791.0 MB/s | 0.01 |
-| chacha20-poly1305 | 388.8 MB/s | 1,824.9 MB/s | 0.21 |
-| chacha20 | 520.5 MB/s | 2,523.0 MB/s | 0.21 |
-| aes-128-ctr | 88.8 MB/s | 12,823.0 MB/s | 0.01 |
-| aes-256-ctr | 67.2 MB/s | 9,513.4 MB/s | 0.01 |
-| aes-128-cbc | 48.2 MB/s | 1,594.9 MB/s | 0.03 |
-| aes-256-cbc | 34.9 MB/s | 1,128.9 MB/s | 0.03 |
-| aes-128-cfb | 47.8 MB/s | 1,105.4 MB/s | 0.04 |
-| aes-128-ofb | 48.6 MB/s | 1,178.5 MB/s | 0.04 |
-| des-cbc | 9.7 MB/s | 87.4 MB/s | 0.11 |
-| des-ede3-cbc | 3.3 MB/s | 33.5 MB/s | 0.10 |
-| rc4 | 1,063.0 MB/s | 1,281.6 MB/s | 0.83 |
-| x25519 | 11,347 op/s | 33,683 op/s | 0.34 |
-| ed25519-sign | 3,626 op/s | 33,561 op/s | 0.11 |
-| ed25519-verify | 3,389 op/s | 11,904 op/s | 0.28 |
-| ecdh-p224 | 3,634 op/s | 21,369 op/s | 0.17 |
-| ecdsa-p224-sign | 6,394 op/s | 30,325 op/s | 0.21 |
-| ecdsa-p224-verify | 2,962 op/s | 13,828 op/s | 0.21 |
-| ecdh-p256 | 2,666 op/s | 25,301 op/s | 0.11 |
-| ecdsa-p256-sign | 4,788 op/s | 59,173 op/s | 0.08 |
-| ecdsa-p256-verify | 2,201 op/s | 19,034 op/s | 0.12 |
-| ecdh-p384 | 835 op/s | 4,765 op/s | 0.18 |
-| ecdsa-p384-sign | 1,626 op/s | 7,217 op/s | 0.23 |
-| ecdsa-p384-verify | 699 op/s | 3,319 op/s | 0.21 |
-| ecdh-p521 | 406 op/s | 4,725 op/s | 0.09 |
-| ecdsa-p521-sign | 729 op/s | 4,799 op/s | 0.15 |
-| ecdsa-p521-verify | 333 op/s | 2,658 op/s | 0.13 |
-| rsa2048-sign | 113 op/s | 1,856 op/s | 0.06 |
-| rsa2048-verify | 7,479 op/s | 72,060 op/s | 0.10 |
-| rsa3072-sign | 39.9 op/s | 637.6 op/s | 0.06 |
-| rsa3072-verify | 3,139 op/s | 33,629 op/s | 0.09 |
-| rsa4096-sign | 16.7 op/s | 290.1 op/s | 0.06 |
-| rsa4096-verify | 1,753 op/s | 19,562 op/s | 0.09 |
-| mlkem512-keygen | 39,705 op/s | 46,748 op/s | 0.85 |
-| mlkem512-encaps | 33,467 op/s | 63,322 op/s | 0.53 |
-| mlkem512-decaps | 26,525 op/s | 39,648 op/s | 0.67 |
-| mlkem768-keygen | 24,578 op/s | 28,965 op/s | 0.85 |
-| mlkem768-encaps | 20,870 op/s | 44,222 op/s | 0.47 |
-| mlkem768-decaps | 16,854 op/s | 27,930 op/s | 0.60 |
-| mlkem1024-keygen | 15,768 op/s | 19,476 op/s | 0.81 |
-| mlkem1024-encaps | 13,934 op/s | 27,766 op/s | 0.50 |
-| mlkem1024-decaps | 11,510 op/s | 20,919 op/s | 0.55 |
-| pbkdf2-sha256-100k | 14.1 op/s | 90.1 op/s | 0.16 |
-| scrypt-n15-r8 | 17.3 op/s | 14.7 op/s | 1.18 |
-| argon2id-t1-64m-p4 | 32.6 op/s | 25.1 op/s | 1.30 |
+| md5 | 662.2 MB/s | 677.1 MB/s | 0.98 |
+| sha1 | 2,194.5 MB/s | 2,294.3 MB/s | 0.96 |
+| sha256 | 2,107.4 MB/s | 2,343.1 MB/s | 0.90 |
+| sha512 | 1,388.2 MB/s | 1,374.3 MB/s | 1.01 |
+| sha3-256 | 597.0 MB/s | 856.6 MB/s | 0.70 |
+| blake2b512 | 994.1 MB/s | 710.5 MB/s | 1.40 |
+| blake2s256 | 596.9 MB/s | 408.0 MB/s | 1.46 |
+| hmac-sha256 | 2,075.5 MB/s | 2,353.6 MB/s | 0.88 |
+| aes-128-gcm | 6,395.4 MB/s | 7,634.1 MB/s | 0.84 |
+| aes-256-gcm | 5,537.3 MB/s | 6,464.5 MB/s | 0.86 |
+| chacha20-poly1305 | 1,316.7 MB/s | 1,556.1 MB/s | 0.85 |
+| chacha20 | 1,348.0 MB/s | 2,263.8 MB/s | 0.60 |
+| aes-128-ctr | 10,245.6 MB/s | 12,427.0 MB/s | 0.82 |
+| aes-256-ctr | 8,717.5 MB/s | 9,128.7 MB/s | 0.95 |
+| aes-128-cbc | 1,500.0 MB/s | 1,538.7 MB/s | 0.97 |
+| aes-256-cbc | 1,009.3 MB/s | 1,092.2 MB/s | 0.92 |
+| aes-128-cfb | 1,596.2 MB/s | 1,063.3 MB/s | 1.50 |
+| aes-128-ofb | 1,529.7 MB/s | 1,117.7 MB/s | 1.37 |
+| des-cbc | 9.4 MB/s | 84.9 MB/s | 0.11 |
+| des-ede3-cbc | 3.1 MB/s | 32.2 MB/s | 0.10 |
+| rc4 | 1,013.0 MB/s | 1,240.2 MB/s | 0.82 |
+| x25519 | 32,388 op/s | 29,243 op/s | 1.11 |
+| ed25519-sign | 86,681 op/s | 32,309 op/s | 2.68 |
+| ed25519-sign-seed | 44,694 op/s | - | - |
+| ed25519-verify | 29,841 op/s | 11,504 op/s | 2.59 |
+| ed25519-verify-key | 39,794 op/s | - | - |
+| ecdh-p224 | 12,642 op/s | 20,678 op/s | 0.61 |
+| ecdsa-p224-sign | 21,636 op/s | 29,091 op/s | 0.74 |
+| ecdsa-p224-verify | 10,729 op/s | 13,154 op/s | 0.82 |
+| ecdh-p256 | 15,948 op/s | 24,087 op/s | 0.66 |
+| ecdsa-p256-sign | 36,592 op/s | 56,847 op/s | 0.64 |
+| ecdsa-p256-verify | 13,751 op/s | 18,384 op/s | 0.75 |
+| ecdh-p384 | 4,418 op/s | 4,639 op/s | 0.95 |
+| ecdsa-p384-sign | 7,832 op/s | 6,892 op/s | 1.14 |
+| ecdsa-p384-verify | 3,958 op/s | 3,196 op/s | 1.24 |
+| ecdh-p521 | 2,296 op/s | 4,522 op/s | 0.51 |
+| ecdsa-p521-sign | 3,652 op/s | 4,608 op/s | 0.79 |
+| ecdsa-p521-verify | 1,920 op/s | 2,554 op/s | 0.75 |
+| rsa2048-sign | 881 op/s | 1,794 op/s | 0.49 |
+| rsa2048-verify | 33,911 op/s | 69,176 op/s | 0.49 |
+| rsa3072-sign | 318 op/s | 612 op/s | 0.52 |
+| rsa3072-verify | 15,283 op/s | 32,667 op/s | 0.47 |
+| rsa4096-sign | 142 op/s | 278 op/s | 0.51 |
+| rsa4096-verify | 8,658 op/s | 18,911 op/s | 0.46 |
+| mlkem512-keygen | 105,109 op/s | 44,726 op/s | 2.35 |
+| mlkem512-encaps | 87,904 op/s | 61,117 op/s | 1.44 |
+| mlkem512-decaps | 74,407 op/s | 38,579 op/s | 1.93 |
+| mlkem768-keygen | 65,821 op/s | 28,044 op/s | 2.35 |
+| mlkem768-encaps | 53,913 op/s | 37,842 op/s | 1.42 |
+| mlkem768-decaps | 47,221 op/s | 26,897 op/s | 1.76 |
+| mlkem1024-keygen | 41,819 op/s | 18,265 op/s | 2.29 |
+| mlkem1024-encaps | 36,766 op/s | 30,625 op/s | 1.20 |
+| mlkem1024-decaps | 31,924 op/s | 20,138 op/s | 1.59 |
+| pbkdf2-sha256-100k | 136 op/s | 83 op/s | 1.63 |
+| scrypt-n15-r8 | 16.4 op/s | 14.1 op/s | 1.17 |
+| argon2id-t1-64m-p4 | 30.1 op/s | 23.2 op/s | 1.30 |
 
-Where OpenSSL is far ahead it is mostly hardware: on this CPU it uses the
-AES, PMULL (GHASH) and SHA-1/SHA-2/SHA-3 instructions, and 64-bit-limb
-assembly with a 64x64->128 multiply for the curves and RSA. Goose has no
-intrinsics and no wide multiply, so this library runs table-free,
-constant-time AES and 32-bit limbs. OpenSSL's ML-KEM also keeps the
-expanded matrix with the key, which encapsulation and decapsulation here
-rebuild each time. Where neither side has special instructions (BLAKE2,
-RC4, scrypt, Argon2) the two are even or Goose is ahead. RSA-2048 key
-generation takes about 0.27 s on average (ten runs, in constant time).
+Both sides run on the CPU's AES, PMULL and SHA-1/SHA-2 instructions and
+multiply 64-bit limbs into 128-bit products, the Goose code through the
+`cpu` module, so SHA-1, SHA-2 and AES-CBC run at the instructions' speed
+on both (0.88 to 1.01). What OpenSSL keeps is code written for the one
+case: hand-scheduled assembly for AES-GCM, AES-CTR and ChaCha20-Poly1305
+(0.82 to 0.95), ChaCha20 alone (0.60; OpenSSL runs blocks in the integer
+registers alongside its NEON ones), RSA (0.5) and SHA-3 (0.70), and for
+P-224, P-256 and P-521 (0.51 to 0.82) code for each curve alone. DES and
+triple DES (0.1) look nothing up in memory here, where OpenSSL's S-boxes
+are tables indexed by the data. Ed25519, X25519, ML-KEM, P-384's
+signatures, BLAKE2, AES-CFB and OFB, PBKDF2, scrypt and Argon2 are ahead
+here. RSA-2048 key generation takes
+about 0.07 s on average (ten runs, in constant time).
 
 Against Rust, on the same machine: `python3 scripts/speed_vs_rust.py
 [prefix]` builds `tools/rustbench`, the same operations on the same inputs
-with the RustCrypto crates (dalek for X25519 and Ed25519; Rust 1.98.1,
-release, LTO), twice. The first build has the CPU's crypto instructions
-turned off (`aes_force_soft` and the like), as the Goose code has none; it
-is the comparison of compiled code with compiled code. The second has
-them all on. On Apple silicon these crate versions use AES, PMULL, NEON
-and the SHA-2 instructions only when asked (`--cfg aes_armv8` and the
-like; the script asks), so a plain `cargo build` gets about the first
-column there. On x86 they find AES-NI, CLMUL and SHA-NI at run time.
+with the RustCrypto crates (dalek for X25519 and Ed25519; Rust 1.100.0,
+release, LTO), twice, and `tools/rustfast`, the same with ring 0.17.14
+and aws-lc-rs 1.19.0, Rust's libraries on BoringSSL's and AWS-LC's
+assembly. The first RustCrypto build has the CPU's crypto instructions
+and SIMD turned off (`aes_force_soft` and the like): compiled code
+alone, as in Goose's own fallbacks. The second has them on. On Apple
+silicon these crate versions use AES, PMULL, NEON and the SHA-2
+instructions only when asked (`--cfg aes_armv8` and the like; the script
+asks), so a plain `cargo build` gets about the software column there; on
+x86 they find AES-NI, CLMUL and SHA-NI at run time. "Fastest Rust" is
+the best of the second build, ring and aws-lc-rs, and "by" says which.
 
-| Operation | Goose | Rust, software | Rust, CPU instructions | Goose / software | Goose / CPU |
-|---|---:|---:|---:|---:|---:|
-| md5 | 274.2 MB/s | 628.7 MB/s | 630.6 MB/s | 0.44 | 0.43 |
-| sha1 | 236.1 MB/s | 989.3 MB/s | 989.2 MB/s | 0.24 | 0.24 |
-| sha256 | 209.3 MB/s | 354.2 MB/s | 2,180.3 MB/s | 0.59 | 0.10 |
-| sha512 | 303.7 MB/s | 554.1 MB/s | 1,434.6 MB/s | 0.55 | 0.21 |
-| sha3-256 | 209.9 MB/s | 614.7 MB/s | 615.0 MB/s | 0.34 | 0.34 |
-| blake2b512 | 594.9 MB/s | 1,042.9 MB/s | 1,066.6 MB/s | 0.57 | 0.56 |
-| blake2s256 | 448.9 MB/s | 623.9 MB/s | 633.0 MB/s | 0.72 | 0.71 |
-| hmac-sha256 | 206.2 MB/s | 343.3 MB/s | 2,089.6 MB/s | 0.60 | 0.10 |
-| aes-128-gcm | 81.4 MB/s | 174.7 MB/s | 1,922.7 MB/s | 0.47 | 0.04 |
-| aes-256-gcm | 61.5 MB/s | 140.4 MB/s | 1,837.8 MB/s | 0.44 | 0.03 |
-| chacha20-poly1305 | 389.8 MB/s | 459.1 MB/s | 679.5 MB/s | 0.85 | 0.57 |
-| chacha20 | 529.1 MB/s | 675.4 MB/s | 1,260.1 MB/s | 0.78 | 0.42 |
-| aes-128-ctr | 91.6 MB/s | 249.7 MB/s | 8,427.0 MB/s | 0.37 | 0.01 |
-| aes-256-ctr | 67.2 MB/s | 186.1 MB/s | 6,604.9 MB/s | 0.36 | 0.01 |
-| aes-128-cbc | 48.3 MB/s | 60.9 MB/s | 1,404.8 MB/s | 0.79 | 0.03 |
-| aes-256-cbc | 34.8 MB/s | 46.5 MB/s | 900.9 MB/s | 0.75 | 0.04 |
-| aes-128-cfb | 48.0 MB/s | 62.0 MB/s | 1,507.8 MB/s | 0.77 | 0.03 |
-| aes-128-ofb | 48.4 MB/s | 61.6 MB/s | 1,414.0 MB/s | 0.79 | 0.03 |
-| des-cbc | 9.8 MB/s | 19.5 MB/s | 19.6 MB/s | 0.50 | 0.50 |
-| des-ede3-cbc | 3.3 MB/s | 5.2 MB/s | 6.6 MB/s | 0.63 | 0.50 |
-| rc4 | 1,056.0 MB/s | 1,051.8 MB/s | 1,061.5 MB/s | 1.00 | 0.99 |
-| x25519 | 11,262 op/s | 26,366 op/s | 25,444 op/s | 0.43 | 0.44 |
-| ed25519-sign | 3,641 op/s | 78,189 op/s | 80,684 op/s | 0.05 | 0.05 |
-| ed25519-verify | 3,707 op/s | 31,163 op/s | 32,378 op/s | 0.12 | 0.11 |
-| ecdh-p224 | 3,640 op/s | 7,520 op/s | 7,527 op/s | 0.48 | 0.48 |
-| ecdsa-p224-sign | 6,378 op/s | 6,611 op/s | 6,847 op/s | 0.96 | 0.93 |
-| ecdsa-p224-verify | 2,975 op/s | 3,672 op/s | 3,626 op/s | 0.81 | 0.82 |
-| ecdh-p256 | 2,657 op/s | 9,692 op/s | 9,681 op/s | 0.27 | 0.27 |
-| ecdsa-p256-sign | 4,792 op/s | 7,923 op/s | 7,981 op/s | 0.60 | 0.60 |
-| ecdsa-p256-verify | 2,197 op/s | 4,842 op/s | 4,865 op/s | 0.45 | 0.45 |
-| ecdh-p384 | 820 op/s | 2,559 op/s | 2,564 op/s | 0.32 | 0.32 |
-| ecdsa-p384-sign | 1,616 op/s | 2,326 op/s | 2,356 op/s | 0.69 | 0.69 |
-| ecdsa-p384-verify | 699 op/s | 1,278 op/s | 1,278 op/s | 0.55 | 0.55 |
-| ecdh-p521 | 406 op/s | 2,118 op/s | 2,174 op/s | 0.19 | 0.19 |
-| ecdsa-p521-sign | 729 op/s | 1,552 op/s | 1,552 op/s | 0.47 | 0.47 |
-| ecdsa-p521-verify | 332 op/s | 1,028 op/s | 1,028 op/s | 0.32 | 0.32 |
-| rsa2048-sign | 113 op/s | 723 op/s | 722 op/s | 0.16 | 0.16 |
-| rsa2048-verify | 7,503 op/s | 7,347 op/s | 7,194 op/s | 1.02 | 1.04 |
-| rsa3072-sign | 39.9 op/s | 261.2 op/s | 258.5 op/s | 0.15 | 0.15 |
-| rsa3072-verify | 3,142 op/s | 3,474 op/s | 3,407 op/s | 0.90 | 0.92 |
-| rsa4096-sign | 16.7 op/s | 118.7 op/s | 118.7 op/s | 0.14 | 0.14 |
-| rsa4096-verify | 1,755 op/s | 1,992 op/s | 1,965 op/s | 0.88 | 0.89 |
-| mlkem512-keygen | 36,541 op/s | 52,852 op/s | 63,811 op/s | 0.69 | 0.57 |
-| mlkem512-encaps | 33,558 op/s | 58,416 op/s | 59,304 op/s | 0.57 | 0.57 |
-| mlkem512-decaps | 26,537 op/s | 45,983 op/s | 45,919 op/s | 0.58 | 0.58 |
-| mlkem768-keygen | 24,473 op/s | 37,768 op/s | 37,741 op/s | 0.65 | 0.65 |
-| mlkem768-encaps | 20,853 op/s | 36,094 op/s | 36,165 op/s | 0.58 | 0.58 |
-| mlkem768-decaps | 16,867 op/s | 28,816 op/s | 28,845 op/s | 0.59 | 0.58 |
-| mlkem1024-keygen | 15,743 op/s | 24,348 op/s | 24,378 op/s | 0.65 | 0.65 |
-| mlkem1024-encaps | 13,954 op/s | 24,003 op/s | 23,789 op/s | 0.58 | 0.59 |
-| mlkem1024-decaps | 11,498 op/s | 19,696 op/s | 19,666 op/s | 0.58 | 0.58 |
-| pbkdf2-sha256-100k | 14.1 op/s | 26.8 op/s | 132.0 op/s | 0.53 | 0.11 |
-| scrypt-n15-r8 | 17.3 op/s | 17.1 op/s | 17.4 op/s | 1.01 | 1.00 |
-| argon2id-t1-64m-p4 | 33.1 op/s | 35.4 op/s | 35.5 op/s | 0.93 | 0.93 |
+| Operation | Goose | RustCrypto, software (Rust 1.100.0) | Fastest Rust | by | Goose / software | Goose / fastest |
+|---|---:|---:|---:|---|---:|---:|
+| md5 | 667.5 MB/s | 630.7 MB/s | 611.7 MB/s | RustCrypto | 1.06 | 1.09 |
+| sha1 | 2,204.3 MB/s | 953.1 MB/s | 2,311.3 MB/s | aws-lc-rs | 2.31 | 0.95 |
+| sha256 | 2,115.1 MB/s | 341.3 MB/s | 2,360.1 MB/s | aws-lc-rs | 6.20 | 0.90 |
+| sha512 | 1,390.0 MB/s | 543.6 MB/s | 1,385.8 MB/s | RustCrypto | 2.56 | 1.00 |
+| sha3-256 | 602.2 MB/s | 592.0 MB/s | 792.7 MB/s | aws-lc-rs | 1.02 | 0.76 |
+| blake2b512 | 998.4 MB/s | 1,028.3 MB/s | 1,027.5 MB/s | RustCrypto | 0.97 | 0.97 |
+| blake2s256 | 596.8 MB/s | 587.5 MB/s | 587.7 MB/s | RustCrypto | 1.02 | 1.02 |
+| hmac-sha256 | 2,077.0 MB/s | 336.9 MB/s | 2,320.6 MB/s | ring | 6.16 | 0.90 |
+| aes-128-gcm | 6,454.3 MB/s | 167.8 MB/s | 8,126.7 MB/s | aws-lc-rs | 38.46 | 0.79 |
+| aes-256-gcm | 5,543.4 MB/s | 134.2 MB/s | 6,776.0 MB/s | aws-lc-rs | 41.30 | 0.82 |
+| chacha20-poly1305 | 1,306.4 MB/s | 455.6 MB/s | 1,538.9 MB/s | ring | 2.87 | 0.85 |
+| chacha20 | 1,347.2 MB/s | 651.6 MB/s | 1,213.9 MB/s | RustCrypto | 2.07 | 1.11 |
+| aes-128-ctr | 10,214.1 MB/s | 232.6 MB/s | 11,368.1 MB/s | aws-lc-rs | 43.92 | 0.90 |
+| aes-256-ctr | 8,675.7 MB/s | 172.8 MB/s | 8,106.3 MB/s | aws-lc-rs | 50.19 | 1.07 |
+| aes-128-cbc | 1,501.5 MB/s | 57.9 MB/s | 1,531.5 MB/s | aws-lc-rs | 25.93 | 0.98 |
+| aes-256-cbc | 1,067.3 MB/s | 42.8 MB/s | 1,087.1 MB/s | aws-lc-rs | 24.91 | 0.98 |
+| aes-128-cfb | 1,622.0 MB/s | 57.9 MB/s | 1,453.4 MB/s | RustCrypto | 28.04 | 1.12 |
+| aes-128-ofb | 1,540.8 MB/s | 57.8 MB/s | 1,372.1 MB/s | RustCrypto | 26.64 | 1.12 |
+| des-cbc | 9.5 MB/s | 28.0 MB/s | 28.0 MB/s | RustCrypto | 0.34 | 0.34 |
+| des-ede3-cbc | 3.2 MB/s | 9.6 MB/s | 9.6 MB/s | RustCrypto | 0.33 | 0.33 |
+| rc4 | 1,021.7 MB/s | 1,020.9 MB/s | 1,020.5 MB/s | RustCrypto | 1.00 | 1.00 |
+| x25519 | 32,609 op/s | 25,560 op/s | 51,646 op/s | aws-lc-rs | 1.28 | 0.63 |
+| ed25519-sign | 87,750 op/s | 76,026 op/s | 153,171 op/s | aws-lc-rs | 1.15 | 0.57 |
+| ed25519-sign-seed | 44,667 op/s | - | - |  | - | - |
+| ed25519-verify | 33,516 op/s | 31,470 op/s | 34,808 op/s | aws-lc-rs | 1.06 | 0.96 |
+| ed25519-verify-key | 40,031 op/s | - | - |  | - | - |
+| ecdh-p224 | 12,655 op/s | 7,206 op/s | 7,206 op/s | RustCrypto | 1.76 | 1.76 |
+| ecdsa-p224-sign | 21,473 op/s | 6,355 op/s | 6,569 op/s | RustCrypto | 3.38 | 3.27 |
+| ecdsa-p224-verify | 11,347 op/s | 3,528 op/s | 3,531 op/s | RustCrypto | 3.22 | 3.21 |
+| ecdh-p256 | 16,009 op/s | 9,257 op/s | 28,341 op/s | aws-lc-rs | 1.73 | 0.56 |
+| ecdsa-p256-sign | 36,536 op/s | 7,570 op/s | 58,466 op/s | aws-lc-rs | 4.83 | 0.62 |
+| ecdsa-p256-verify | 13,742 op/s | 4,694 op/s | 22,011 op/s | aws-lc-rs | 2.93 | 0.62 |
+| ecdh-p384 | 4,402 op/s | 2,470 op/s | 8,076 op/s | aws-lc-rs | 1.78 | 0.55 |
+| ecdsa-p384-sign | 7,864 op/s | 2,243 op/s | 13,818 op/s | aws-lc-rs | 3.51 | 0.57 |
+| ecdsa-p384-verify | 3,967 op/s | 1,233 op/s | 5,845 op/s | aws-lc-rs | 3.22 | 0.68 |
+| ecdh-p521 | 2,302 op/s | 2,111 op/s | 5,447 op/s | aws-lc-rs | 1.09 | 0.42 |
+| ecdsa-p521-sign | 3,682 op/s | 1,494 op/s | 7,230 op/s | aws-lc-rs | 2.46 | 0.51 |
+| ecdsa-p521-verify | 1,921 op/s | 994 op/s | 3,478 op/s | aws-lc-rs | 1.93 | 0.55 |
+| rsa2048-sign | 897 op/s | 701 op/s | 2,011 op/s | aws-lc-rs | 1.28 | 0.45 |
+| rsa2048-verify | 33,907 op/s | 7,022 op/s | 63,789 op/s | aws-lc-rs | 4.83 | 0.53 |
+| rsa3072-sign | 321 op/s | 252 op/s | 635 op/s | ring | 1.28 | 0.51 |
+| rsa3072-verify | 15,291 op/s | 3,356 op/s | 31,609 op/s | aws-lc-rs | 4.56 | 0.48 |
+| rsa4096-sign | 144 op/s | 115 op/s | 297 op/s | aws-lc-rs | 1.25 | 0.48 |
+| rsa4096-verify | 8,690 op/s | 1,925 op/s | 18,633 op/s | aws-lc-rs | 4.52 | 0.47 |
+| mlkem512-keygen | 109,263 op/s | 61,667 op/s | 156,602 op/s | aws-lc-rs | 1.77 | 0.70 |
+| mlkem512-encaps | 87,895 op/s | 57,535 op/s | 135,862 op/s | aws-lc-rs | 1.53 | 0.65 |
+| mlkem512-decaps | 75,044 op/s | 44,489 op/s | 151,533 op/s | aws-lc-rs | 1.69 | 0.50 |
+| mlkem768-keygen | 66,085 op/s | 36,132 op/s | 106,327 op/s | aws-lc-rs | 1.83 | 0.62 |
+| mlkem768-encaps | 55,127 op/s | 34,772 op/s | 95,660 op/s | aws-lc-rs | 1.59 | 0.58 |
+| mlkem768-decaps | 45,285 op/s | 27,738 op/s | 97,936 op/s | aws-lc-rs | 1.63 | 0.46 |
+| mlkem1024-keygen | 41,437 op/s | 23,631 op/s | 78,718 op/s | aws-lc-rs | 1.75 | 0.53 |
+| mlkem1024-encaps | 36,754 op/s | 23,185 op/s | 70,351 op/s | aws-lc-rs | 1.59 | 0.52 |
+| mlkem1024-decaps | 31,955 op/s | 19,026 op/s | 66,606 op/s | aws-lc-rs | 1.68 | 0.48 |
+| pbkdf2-sha256-100k | 133 op/s | 26 op/s | 133 op/s | RustCrypto | 5.15 | 1.00 |
+| scrypt-n15-r8 | 16.3 op/s | 16.4 op/s | 16.2 op/s | RustCrypto | 1.00 | 1.01 |
+| argon2id-t1-64m-p4 | 30.2 op/s | 32.9 op/s | 32.9 op/s | RustCrypto | 0.92 | 0.92 |
 
-Without the CPU's instructions on either side, the hashes, ciphers and
-ML-KEM run at 0.25 to 0.85 of Rust's speed, and RC4, scrypt and Argon2
-level with it. ECDSA signing runs at 0.45 to 0.95 (P-224 is level), its
-verification at 0.3 to 0.8 and ECDH at 0.2 to 0.5: the curves run
-fixed-width code for each size, with complete doubling formulas, a comb
-over precomputed multiples of G for keys and signatures, the comb and
-sliding windows together for verification, and for P-521 a reduction
-by folding at 2^521. What is left is mostly the limb width: Rust's curve
-and RSA code multiplies 64-bit limbs into 128-bit products, a quarter of
-the multiplications of 32-bit limbs, and Goose has no 64x64->128
-multiply (a P-256 field multiplication on 64-bit limbs measured 2.9
-times faster with one). dalek also signs Ed25519 from a precomputed
-table of base-point multiples, where `ed25519_sign` here runs two
-general scalar multiplications (one recomputes the public key). RSA
-verification, with its short exponent, is level. The `rsa` crate's
-private-key operation is blinded but not constant-time
+The software column shows roughly what the instructions are worth: 25 to
+50 times for AES and its modes, 6 for SHA-256, 2 to 3 for ChaCha20 and its
+AEAD. Where neither side has any, Goose is level with RustCrypto's
+compiled code or ahead, but for DES (0.33) and Argon2 (0.92): 1.1 to 4.8
+for the curves, 1.3 for RSA signing and 4.5 to 4.8 for its verification,
+1.5 to 1.8 for ML-KEM. The fastest Rust is mostly aws-lc-rs,
+and against it the picture is OpenSSL's: level on SHA-1, SHA-2 and
+AES-CBC, 0.9 to 1.1 on AES-CTR, 0.8 on AES-GCM and ChaCha20-Poly1305,
+about 0.5 on RSA, and 0.4 to 0.7 on the NIST curves, X25519, Ed25519
+signing and ML-KEM, which AWS-LC runs on assembly. Ed25519 verification is
+level, and P-224, which only RustCrypto has, is 1.8 to 3.3. The `rsa`
+crate's private-key operation is blinded but not constant-time
 (RUSTSEC-2023-0071); the one here is both.
 
 Against Rust: BigInt. `python3 scripts/bigint_vs_rust.py [prefix]` runs
@@ -841,64 +904,64 @@ modulus to an exponent as long as it.
 
 | Operation | Goose | Rust (num-bigint / crypto-bigint) | Goose / Rust |
 |---|---:|---:|---:|
-| add-256 | 29,571,042 op/s | 12,119,285 op/s | 2.44 |
-| sub-256 | 31,077,336 op/s | 27,010,260 op/s | 1.15 |
-| mul-256 | 7,203,596 op/s | 17,170,244 op/s | 0.42 |
-| sqr-256 | 8,651,434 op/s | 17,160,164 op/s | 0.50 |
-| shl-256 | 32,302,724 op/s | 14,516,297 op/s | 2.23 |
-| shr-256 | 30,699,128 op/s | 17,900,610 op/s | 1.71 |
-| divmod-256 | 5,052,588 op/s | 5,868,958 op/s | 0.86 |
-| add-1024 | 28,156,152 op/s | 12,047,405 op/s | 2.34 |
-| sub-1024 | 26,024,570 op/s | 22,320,404 op/s | 1.17 |
-| mul-1024 | 766,304 op/s | 3,705,602 op/s | 0.21 |
-| sqr-1024 | 1,337,920 op/s | 3,708,044 op/s | 0.36 |
-| shl-1024 | 28,514,866 op/s | 14,320,645 op/s | 1.99 |
-| shr-1024 | 28,268,520 op/s | 16,783,083 op/s | 1.68 |
-| divmod-1024 | 620,420 op/s | 1,230,568 op/s | 0.50 |
-| add-4096 | 8,527,052 op/s | 5,930,239 op/s | 1.44 |
-| sub-4096 | 8,177,802 op/s | 10,932,339 op/s | 0.75 |
-| mul-4096 | 84,706 op/s | 323,999 op/s | 0.26 |
-| sqr-4096 | 134,386 op/s | 324,794 op/s | 0.41 |
-| shl-4096 | 12,852,570 op/s | 8,429,202 op/s | 1.52 |
-| shr-4096 | 10,960,422 op/s | 15,231,305 op/s | 0.72 |
-| divmod-4096 | 44,536 op/s | 133,568 op/s | 0.33 |
-| add-16384 | 2,094,886 op/s | 2,236,213 op/s | 0.94 |
-| sub-16384 | 2,067,546 op/s | 4,290,679 op/s | 0.48 |
-| mul-16384 | 8,890 op/s | 31,563 op/s | 0.28 |
-| sqr-16384 | 14,055 op/s | 31,197 op/s | 0.45 |
-| shl-16384 | 3,593,312 op/s | 5,385,064 op/s | 0.67 |
-| shr-16384 | 3,313,558 op/s | 7,539,777 op/s | 0.44 |
-| divmod-16384 | 2,886 op/s | 14,218 op/s | 0.20 |
-| add-65536 | 519,238 op/s | 618,275 op/s | 0.84 |
-| sub-65536 | 515,830 op/s | 1,242,723 op/s | 0.42 |
-| mul-65536 | 967 op/s | 3,961 op/s | 0.24 |
-| sqr-65536 | 1,525 op/s | 3,937 op/s | 0.39 |
-| shl-65536 | 937,008 op/s | 1,996,277 op/s | 0.47 |
-| shr-65536 | 847,836 op/s | 2,782,970 op/s | 0.30 |
-| modpow-1024 | 452 op/s | 2,032 op/s | 0.22 |
-| gcd-1024 | 73,537 op/s | 66,559 op/s | 1.10 |
-| modinv-1024 | 21,615 op/s | 22,398 op/s | 0.97 |
-| modpow-2048 | 61.1 op/s | 283 op/s | 0.22 |
-| mont-modexp-2048 | 45.4 op/s | 254 op/s | 0.18 |
-| modpow-4096 | 7.2 op/s | 38.2 op/s | 0.19 |
-| mont-modexp-4096 | 4.5 op/s | 30.7 op/s | 0.15 |
-| gcd-4096 | 2,650 op/s | 8,746 op/s | 0.30 |
-| modinv-4096 | 662 op/s | 1,170 op/s | 0.57 |
-| to_str-4096 | 48,179 op/s | 86,172 op/s | 0.56 |
-| parse-4096 | 99,418 op/s | 349,777 op/s | 0.28 |
-| to_str-65536 | 317 op/s | 1,447 op/s | 0.22 |
-| parse-65536 | 792 op/s | 2,799 op/s | 0.28 |
+| add-256 | 30,676,810 op/s | 13,389,110 op/s | 2.29 |
+| sub-256 | 31,255,150 op/s | 26,143,408 op/s | 1.20 |
+| mul-256 | 19,683,486 op/s | 16,447,725 op/s | 1.20 |
+| sqr-256 | 20,395,596 op/s | 16,520,404 op/s | 1.23 |
+| shl-256 | 28,136,830 op/s | 14,224,013 op/s | 1.98 |
+| shr-256 | 27,855,098 op/s | 17,223,544 op/s | 1.62 |
+| divmod-256 | 10,168,974 op/s | 5,641,031 op/s | 1.80 |
+| add-1024 | 27,906,736 op/s | 11,582,331 op/s | 2.41 |
+| sub-1024 | 28,785,948 op/s | 21,659,994 op/s | 1.33 |
+| mul-1024 | 5,164,966 op/s | 3,569,375 op/s | 1.45 |
+| sqr-1024 | 7,108,820 op/s | 3,475,785 op/s | 2.05 |
+| shl-1024 | 25,953,776 op/s | 13,919,146 op/s | 1.86 |
+| shr-1024 | 25,610,320 op/s | 16,991,295 op/s | 1.51 |
+| divmod-1024 | 2,267,790 op/s | 1,208,548 op/s | 1.88 |
+| add-4096 | 19,047,638 op/s | 5,676,617 op/s | 3.36 |
+| sub-4096 | 19,156,300 op/s | 10,724,610 op/s | 1.79 |
+| mul-4096 | 484,750 op/s | 311,594 op/s | 1.56 |
+| sqr-4096 | 707,204 op/s | 312,628 op/s | 2.26 |
+| shl-4096 | 19,378,592 op/s | 8,140,189 op/s | 2.38 |
+| shr-4096 | 20,270,670 op/s | 14,672,986 op/s | 1.38 |
+| divmod-4096 | 240,263 op/s | 128,284 op/s | 1.87 |
+| add-16384 | 5,064,602 op/s | 2,153,088 op/s | 2.35 |
+| sub-16384 | 5,046,094 op/s | 4,159,589 op/s | 1.21 |
+| mul-16384 | 49,765 op/s | 30,517 op/s | 1.63 |
+| sqr-16384 | 71,460 op/s | 30,072 op/s | 2.38 |
+| shl-16384 | 9,944,784 op/s | 5,299,412 op/s | 1.88 |
+| shr-16384 | 10,785,904 op/s | 7,086,025 op/s | 1.52 |
+| divmod-16384 | 17,739 op/s | 13,672 op/s | 1.30 |
+| add-65536 | 1,408,250 op/s | 591,615 op/s | 2.38 |
+| sub-65536 | 1,409,678 op/s | 1,196,725 op/s | 1.18 |
+| mul-65536 | 5,323 op/s | 3,799 op/s | 1.40 |
+| sqr-65536 | 7,658 op/s | 3,785 op/s | 2.02 |
+| shl-65536 | 3,423,116 op/s | 1,936,519 op/s | 1.77 |
+| shr-65536 | 3,662,706 op/s | 2,620,549 op/s | 1.40 |
+| modpow-1024 | 3,063 op/s | 1,956 op/s | 1.57 |
+| gcd-1024 | 95,824 op/s | 65,295 op/s | 1.47 |
+| modinv-1024 | 150,598 op/s | 21,853 op/s | 6.89 |
+| modpow-2048 | 420 op/s | 277 op/s | 1.52 |
+| mont-modexp-2048 | 318 op/s | 247 op/s | 1.29 |
+| modpow-4096 | 56.5 op/s | 36.8 op/s | 1.54 |
+| mont-modexp-4096 | 42.3 op/s | 29.6 op/s | 1.43 |
+| gcd-4096 | 4,448 op/s | 8,440 op/s | 0.53 |
+| modinv-4096 | 11,667 op/s | 1,128 op/s | 10.34 |
+| to_str-4096 | 84,065 op/s | 82,897 op/s | 1.01 |
+| parse-4096 | 95,334 op/s | 339,123 op/s | 0.28 |
+| to_str-65536 | 1,517 op/s | 1,386 op/s | 1.09 |
+| parse-65536 | 2,587 op/s | 2,588 op/s | 1.00 |
 
-Addition, subtraction and shifts of short numbers are ahead or even.
-Multiplication is at 0.2 to 0.35 of num-bigint and squaring at 0.35 to 0.5:
-num-bigint's limbs are 64 bits with 128-bit products, a quarter of the
-limb multiplications, and Goose has no 64x64->128 multiply to match it.
-`modpow` (about 0.2) is Montgomery with a sliding window like
-num-bigint's, so what is left is mostly the limb width; `mont_modexp`
-(0.15 to 0.18) is the same, constant time. Division (0.2 to 0.9) is
-Algorithm D on both sides. `to_str` and `parse` of a 65536-bit number
-(0.22, 0.28) split at powers of 10^9 here; before that they were
-chunk-by-chunk and quadratic (0.08, 0.13).
+Products, squares and divisions run on 64-bit words with 128-bit
+products, as num-bigint's do, and are ahead of it: 1.2 to 1.6 for
+multiplication, 1.2 to 2.4 for squaring (each cross product once), 1.3
+to 1.9 for division, about 1.5 for `modpow`; `mont_modexp`, constant
+time, is 1.3 to 1.4 of crypto-bigint's. Addition, subtraction and shifts,
+on limb pairs read as words, are 1.2 to 3.4, and `modinv`, Lehmer's form
+of Euclid, 7 to 10. Two are behind: `gcd` at 4096 bits (0.53), Euclid's
+algorithm with a division a step against num-bigint's binary one, and
+`parse` of a 4096-bit number (0.28), as text below 1,600 digits converts
+chunk by chunk, in quadratic time.
 
 ### Caveats
 
@@ -1104,6 +1167,10 @@ tools/govectors.sh > test/vectors/xcrypto.txt   # regenerate it
   signatures and ciphertexts under the wrong key.
 - `ec_vectors` also reads `ec224.txt`: P-224 the same way, with RFC 6979's
   P-224 signature.
+- `p256_table`: P-256's k·G from its table against the window method's,
+  for scalars at the edges of the signed 6-bit windows (every single bit,
+  every run of ones from bit 0, patterns making each digit ±32 or ±1),
+  around n (the reduction mod n) and at random.
 - `brainpool_vectors`: brainpoolP256r1, P384r1 and P512r1 against
   `brainpool.txt` (`scripts/brainpool_vectors.py`): the ECDH examples of
   RFC 7027 and RFC 6932, multiples of the generator, compressed points,

@@ -7,7 +7,7 @@
 // off-curve points, x = 0 with the sign bit set, or wrong lengths.
 import std;
 import bignum from "..";
-import entropy from "SorinS/entropygoose@v0.9.4";
+import entropy from "SorinS/entropygoose@v0.9.5";
 import bignum.ed448;
 
 var failures = 0;

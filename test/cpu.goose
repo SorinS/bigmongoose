@@ -8,7 +8,7 @@
 
 import std;
 import bignum from "..";
-import entropy from "SorinS/entropygoose@v0.9.4";
+import entropy from "SorinS/entropygoose@v0.9.5";
 import bignum.cpu;
 
 extern fn soft_round(s0: u64, s1: u64, k0: u64, k1: u64, hi: u64&, inverse: i32, last: i32) -> u64 = "gslc_aes_round_soft";

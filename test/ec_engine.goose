@@ -8,7 +8,7 @@
 // additions meet a doubling or infinity (Q = G with u1 = u2 or u1 = -u2).
 import std;
 import bignum from "..";
-import entropy from "SorinS/entropygoose@v0.9.4";
+import entropy from "SorinS/entropygoose@v0.9.5";
 import bignum.ec;
 
 var failures = 0;
